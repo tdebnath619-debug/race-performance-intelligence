@@ -109,11 +109,11 @@ def test_detects_at_least_one_corner(detected_corners):
 
 
 def test_detection_rate_above_minimum(metrics):
-    assert metrics["detection_rate"] >= 0.13
+    assert metrics["detection_rate"] >= 0.85
 
 
 def test_no_excessive_false_positives(metrics):
-    assert metrics["false_positives"] <= 8
+    assert metrics["false_positives"] <= 2
 
 
 def test_detected_count_reasonable(detected_corners):
@@ -123,7 +123,7 @@ def test_detected_count_reasonable(detected_corners):
 def test_apex_error_within_tolerance(metrics):
     if metrics["true_positives"] == 0:
         pytest.skip("No matched corners")
-    assert metrics["mean_apex_error_m"] <= 150
+    assert metrics["mean_apex_error_m"] <= 40
 
 
 def test_entry_error_within_tolerance(metrics):

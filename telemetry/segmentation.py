@@ -35,8 +35,12 @@ THROTTLE_THRESHOLD  = 0.08
 MIN_SPEED_DROP      = 5.0     # km/h — reduced from 10 to catch slow chicanes
 MIN_CORNER_LENGTH   = 15.0    # m
 MIN_CORNER_GAP      = 30.0    # m — reduced from 50 to handle chicane pairs
-APEX_LOOKAHEAD      = 150     # samples — increased for long braking zones
-EXIT_LOOKAHEAD      = 250
+APEX_MAX_SEARCH = 500
+APEX_CONFIRM_SAMPLES = 12
+APEX_RISE_THRESHOLD = 1.2
+EXIT_LOOKAHEAD = 350
+EXIT_CONFIRM_SAMPLES = 10
+EXIT_SPEED_RISE_KMH = 8.0
 MAX_CORNER_SAMPLES  = 600
 
 
@@ -102,7 +106,7 @@ def segment(lap) -> SegmentationResult:
         df["d_speed"] = (df["speed"].diff() / dt / 3.6).round(5)
 
     # Steering magnitude — useful for detecting corners without braking
-    if "steering" in df.columns and "d_steering" not in df.columns:
+    if "steering" in df.columns and "steering_mag" not in df.columns:
         df["steering_mag"] = df["steering"].abs()
 
     df["phase"]     = "straight"
@@ -202,35 +206,51 @@ def _braking_onset(df: pd.DataFrame, i: int) -> bool:
     return fast_enough and (brake_on or decelerating or steering_in)
 
 
-def _find_apex(df: pd.DataFrame, start: int) -> Optional[int]:
-    """
-    Find local speed minimum. Falls back to steering peak if speed
-    minimum is ambiguous (e.g. chicane with two similar minima).
-    """
-    end = min(start + APEX_LOOKAHEAD, len(df) - 1)
-    w   = df["speed"].iloc[start:end]
-    if len(w) < 5:
+def _find_apex(df, start):
+    end = min(start + APEX_MAX_SEARCH, len(df) - 1)
+    if end - start < 5:
         return None
-
-    mi = int(w.idxmin())
-    if mi <= start + 2 or mi >= end - 2:
-        # Fallback: use steering peak as apex proxy
-        if "steering_mag" in df.columns:
-            ws = df["steering_mag"].iloc[start:end]
+    sp = df["speed"].to_numpy()[start:end + 1]
+    mo, ms, c = 0, sp[0], 0
+    for o in range(1, len(sp)):
+        if sp[o] < ms:
+            ms, mo, c = sp[o], o, 0
+        elif sp[o] > ms + APEX_RISE_THRESHOLD:
+            c += 1
+            if c >= APEX_CONFIRM_SAMPLES:
+                return start + mo
+        else:
+            c = 0
+    if mo > 3:
+        return start + mo
+    if "steering_mag" in df.columns:
+        ws = df["steering_mag"].iloc[start:end]
+        if len(ws) > 5:
             si = int(ws.idxmax())
             if start + 2 < si < end - 2:
                 return si
-        return None
-    return mi
+    return None
 
 
-def _find_exit(df: pd.DataFrame, apex_idx: int) -> Optional[int]:
-    if "throttle" not in df.columns:
+def _find_exit(df, apex_idx):
+    end = min(apex_idx + EXIT_LOOKAHEAD, len(df) - 1)
+    if end - apex_idx < 5:
         return None
-    end  = min(apex_idx + EXIT_LOOKAHEAD, len(df) - 1)
-    seg  = df["throttle"].iloc[apex_idx:end]
-    ab   = seg[seg > THROTTLE_THRESHOLD]
-    return int(ab.index[0]) if not ab.empty else None
+    sp = df["speed"].to_numpy()[apex_idx:end + 1]
+    c = 0
+    for o in range(1, len(sp)):
+        if sp[o] - sp[0] >= EXIT_SPEED_RISE_KMH:
+            c += 1
+            if c >= EXIT_CONFIRM_SAMPLES:
+                return apex_idx + o
+        else:
+            c = 0
+    if "throttle" in df.columns:
+        seg = df["throttle"].iloc[apex_idx + 1:end]
+        ab = seg[seg > THROTTLE_THRESHOLD]
+        if not ab.empty:
+            return int(ab.index[0])
+    return None
 
 
 def _classify(apex_speed: float) -> str:
