@@ -39,6 +39,7 @@ from segmentation import segment, corners_to_dataframe
 from metrics      import compute_lap_metrics, print_lap_summary
 from delta        import compare
 from report       import save_report
+from trace        import build_trace, build_comparison_traces, save_trace
 
 
 def run_csv(csv_path: Path, driver_a="VER", driver_b="LEC",
@@ -59,7 +60,7 @@ def run_csv(csv_path: Path, driver_a="VER", driver_b="LEC",
         seg = segment(lap_c)
         lm  = compute_lap_metrics(lap_c, seg.corners)
         print_lap_summary(lm)
-        _save_and_dashboard(lm, None)
+        _save_and_dashboard(lm, None, lap_a=lap_c, seg_a=seg)
         return
 
     lap_a_raw, lap_b_raw = laps[0], laps[1]
@@ -125,7 +126,7 @@ def _process_and_compare(lap_a_raw, lap_b_raw, session: str):
     comparison = compare(lap_a, lap_b, seg_a, seg_b)
     comparison.print_report()
 
-    _save_and_dashboard(lm_a, comparison)
+    _save_and_dashboard(lm_a, comparison, lap_a=lap_a, seg_a=seg_a, lap_b=lap_b)
 
     # Optional comparison chart
     try:
@@ -150,6 +151,7 @@ def generate_dashboard():
         out = generate(
             analysis_path = "reports/analysis.json",
             delta_path    = "reports/delta_report.json",
+            trace_path    = "reports/telemetry_trace.json",
             out_path      = "index.html",
         )
         print(f"  Dashboard -> {out}")
@@ -157,11 +159,24 @@ def generate_dashboard():
         log.warning("Dashboard generation failed: %s", e)
 
 
-def _save_and_dashboard(lm, comparison):
+def _save_and_dashboard(lm, comparison, lap_a=None, seg_a=None, lap_b=None):
     Path("reports").mkdir(exist_ok=True)
     if comparison:
         comparison.to_json("reports/delta_report.json")
     save_report(lm, out_dir="reports", stem="analysis")
+
+    # Real measured traces for the dashboard chart (no browser-side synthesis).
+    trace_path = Path("reports/telemetry_trace.json")
+    if lap_a is not None:
+        corners = seg_a.corners if seg_a is not None else None
+        if lap_b is not None:
+            tr = build_comparison_traces(lap_a, lap_b, corners)
+            save_trace(trace_path, tr["a"], tr["b"])
+        else:
+            save_trace(trace_path, build_trace(lap_a, corners))
+    elif trace_path.exists():
+        trace_path.unlink()  # never leave a stale trace from a previous run
+
     generate_dashboard()
 
 

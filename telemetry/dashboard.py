@@ -7,9 +7,11 @@ log = logging.getLogger(__name__)
 
 def generate(analysis_path="reports/analysis.json",
              delta_path="reports/delta_report.json",
-             out_path="index.html"):
+             out_path="index.html",
+             trace_path="reports/telemetry_trace.json"):
     analysis = json.loads(Path(analysis_path).read_text()) if Path(analysis_path).exists() else {}
     delta    = json.loads(Path(delta_path).read_text())    if Path(delta_path).exists()    else {}
+    trace    = json.loads(Path(trace_path).read_text())    if Path(trace_path).exists()    else None
     lap      = analysis.get("lap", {})
     corners  = lap.get("corner_metrics", [])
     cd_list  = delta.get("corner_deltas", [])
@@ -56,7 +58,7 @@ def generate(analysis_path="reports/analysis.json",
             ("Fuel","fuel_load_kg","kg"),("Top gear","top_gear",""),("Corners","n_corners","detected")]
     )
 
-    payload = json.dumps({"corners": corners, "lap_length_m": 5412})
+    payload = json.dumps({"trace": trace})
 
     CSS = ("*{box-sizing:border-box;margin:0;padding:0}"
            "body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0a0a0a;color:#e0e0e0}"
@@ -84,40 +86,48 @@ def generate(analysis_path="reports/analysis.json",
            ".two{display:grid;grid-template-columns:1fr 1fr;gap:14px}"
            "@media(max-width:600px){.two{grid-template-columns:1fr}.mg{grid-template-columns:1fr 1fr}}")
 
-    JS = ("(function(){"
-          "var tabs=document.querySelectorAll('.tab');"
-          "var panels=document.querySelectorAll('.panel');"
-          "tabs.forEach(function(tab){"
-          "tab.addEventListener('click',function(){"
-          "panels.forEach(function(p){p.classList.remove('active');});"
-          "tabs.forEach(function(t){t.classList.remove('active');});"
-          "document.getElementById(tab.getAttribute('data-tab')).classList.add('active');"
-          "tab.classList.add('active');});});"
-          "var pd=JSON.parse(document.getElementById('pd').textContent);"
-          "var corners=pd.corners||[],N=300,L=pd.lap_length_m||5412;"
-          "var labels=[],speeds=[];"
-          "for(var i=0;i<N;i++){"
-          "var d=i*L/N;labels.push(Math.round(d));var v=285;"
-          "for(var j=0;j<corners.length;j++){"
-          "var c=corners[j],en=c.brake_start_dist||0,ap=en+(c.braking_distance_m||30),ex=ap+150;"
-          "if(d>=en&&d<ap){var t=(d-en)/(ap-en);v=Math.min(v,c.entry_speed*(1-t)+c.min_speed*t);}"
-          "else if(d>=ap&&d<ex){var t2=(d-ap)/(ex-ap);v=Math.min(v,c.min_speed*(1-t2)+c.exit_speed*t2);}}"
-          "speeds.push(Math.max(60,v+(Math.random()-0.5)*3));}"
-          "var thr=speeds.map(function(v){return Math.min(1,Math.max(0,(v-60)/220+(Math.random()-0.5)*0.08));});"
-          "var brk=speeds.map(function(v,i){var p=i>0?speeds[i-1]:v;return p>v+5?Math.min(1,(p-v)/80):0;});"
-          "var gc='rgba(255,255,255,0.05)',tc='#555';"
-          "var base={responsive:true,maintainAspectRatio:false,"
-          "plugins:{legend:{labels:{color:tc,font:{size:11}}}},"
-          "scales:{x:{ticks:{color:tc,maxTicksLimit:10,font:{size:10}},grid:{color:gc},"
-          "title:{display:true,text:'Distance (m)',color:tc,font:{size:11}}},"
-          "y:{ticks:{color:tc,font:{size:10}},grid:{color:gc}}}};"
-          "new Chart(document.getElementById('sc'),{type:'line',data:{labels:labels,"
-          "datasets:[{label:'Speed (km/h)',data:speeds,borderColor:'#e8002d',borderWidth:1.5,pointRadius:0,tension:0.4}]},options:base});"
-          "var o2=JSON.parse(JSON.stringify(base));o2.scales.y.min=0;o2.scales.y.max=1;"
-          "new Chart(document.getElementById('tc'),{type:'line',data:{labels:labels,"
-          "datasets:[{label:'Throttle',data:thr,borderColor:'#4ade80',borderWidth:1.5,pointRadius:0,tension:0.3},"
-          "{label:'Brake',data:brk,borderColor:'#f87171',borderWidth:1.5,pointRadius:0,tension:0.3}]},options:o2});"
-          "})();")
+    JS = """(function(){
+var tabs=document.querySelectorAll('.tab'),panels=document.querySelectorAll('.panel');
+tabs.forEach(function(tab){tab.addEventListener('click',function(){
+panels.forEach(function(p){p.classList.remove('active');});
+tabs.forEach(function(t){t.classList.remove('active');});
+document.getElementById(tab.getAttribute('data-tab')).classList.add('active');
+tab.classList.add('active');});});
+var pd=JSON.parse(document.getElementById('pd').textContent);
+var tr=pd.trace;
+if(!tr||!tr.a||!tr.a.distance_m||!tr.a.speed){return;}
+var a=tr.a,b=tr.b;
+function xy(t,k){return t.distance_m.map(function(d,i){return {x:d,y:t[k][i]};});}
+var gc='rgba(255,255,255,0.05)',tc='#555',xmax=a.distance_m[a.distance_m.length-1];
+function opts(ymin,ymax){
+var y={ticks:{color:tc,font:{size:10}},grid:{color:gc}};
+if(ymin!==null){y.min=ymin;y.max=ymax;}
+return {responsive:true,maintainAspectRatio:false,parsing:false,animation:false,
+plugins:{legend:{labels:{color:tc,font:{size:11}}}},
+scales:{x:{type:'linear',min:0,max:xmax,ticks:{color:tc,maxTicksLimit:10,font:{size:10}},grid:{color:gc},
+title:{display:true,text:'Distance (m)',color:tc,font:{size:11}}},y:y}};}
+var sds=[{label:a.driver+' speed (km/h)',data:xy(a,'speed'),borderColor:'#e8002d',borderWidth:1.5,pointRadius:0,tension:0}];
+if(b&&b.speed){sds.push({label:b.driver+' speed (km/h)',data:xy(b,'speed'),borderColor:'#5aa9ff',borderWidth:1.5,pointRadius:0,tension:0});}
+if(a.corners&&a.corners.length){sds.push({label:a.driver+' apex',type:'scatter',showLine:false,
+data:a.corners.map(function(c){return {x:c.apex_m,y:c.apex_speed_kmh};}),backgroundColor:'#ffffff',pointRadius:3});}
+new Chart(document.getElementById('sc'),{type:'line',data:{datasets:sds},options:opts(null,null)});
+var tds=[];
+if(a.throttle){tds.push({label:a.driver+' throttle',data:xy(a,'throttle'),borderColor:'#4ade80',borderWidth:1.5,pointRadius:0,tension:0});}
+if(a.brake){tds.push({label:a.driver+' brake',data:xy(a,'brake'),borderColor:'#f87171',borderWidth:1.5,pointRadius:0,tension:0});}
+new Chart(document.getElementById('tc'),{type:'line',data:{datasets:tds},options:opts(0,1)});
+})();"""
+
+    if trace and trace.get("a", {}).get("speed"):
+        ta = trace["a"]
+        caption = ("Measured telemetry from the pipeline (reports/telemetry_trace.json): "
+                   + str(len(ta["distance_m"])) + " points resampled over "
+                   + str(ta.get("lap_length_m", "-")) + " m. No synthetic data.")
+        chart_html = ("<div class='sec'>Speed profile</div><div class='card'><div class='cw'><canvas id='sc'></canvas></div></div>"
+                      "<div class='sec'>Throttle and brake</div><div class='card'><div class='cw'><canvas id='tc'></canvas></div></div>"
+                      "<div style='font-size:11px;color:#444'>"+caption+"</div>")
+    else:
+        chart_html = ("<div class='card' style='color:#666;font-size:13px'>No telemetry trace available. "
+                      "Run <code>python run_analysis.py</code> to generate reports/telemetry_trace.json.</div>")
 
     html = (
         "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>"
@@ -149,9 +159,7 @@ def generate(analysis_path="reports/analysis.json",
         "<th>Turn</th><th>Type</th><th>Delta t</th><th>Dv Entry</th><th>Dv Apex</th>"
         "<th>Dv Exit</th><th colspan=3>Narrative</th>"
         "</tr></thead><tbody>"+drows+"</tbody></table></div></div>"
-        "<div id='chart' class='panel'>"
-        "<div class='sec'>Speed profile</div><div class='card'><div class='cw'><canvas id='sc'></canvas></div></div>"
-        "<div class='sec'>Throttle and brake</div><div class='card'><div class='cw'><canvas id='tc'></canvas></div></div></div>"
+        "<div id='chart' class='panel'>"+chart_html+"</div>"
         "<script type='application/json' id='pd'>"+payload+"</script>"
         "<script>"+JS+"</script></body></html>"
     )
